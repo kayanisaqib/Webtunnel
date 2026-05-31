@@ -1,0 +1,274 @@
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Infinite Nebula Web</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #020005; /* Deep space abyss */
+            /* Hides the cursor for a fully cinematic feel */
+            cursor: none; 
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+        #vignette {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            box-shadow: inset 0 0 150px rgba(0,0,0,0.9);
+            pointer-events: none;
+            z-index: 10;
+        }
+    </style>
+    <!-- Import Three.js for immersive 3D rendering -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="vignette"></div>
+
+    <script>
+        window.onload = function() {
+            init();
+            animate();
+            setupFullScreen();
+        };
+
+        let scene, camera, renderer;
+        let webMesh, coreParticles;
+        let pathCurve;
+        let travelProgress = 0;
+        
+        let mouseX = 0, mouseY = 0;
+        let targetX = 0, targetY = 0;
+
+        function setupFullScreen() {
+            // Browsers require a user gesture (like a click or tap) to enter fullscreen
+            document.body.addEventListener('click', () => {
+                const docElm = document.documentElement;
+                if (!document.fullscreenElement && !document.mozFullScreenElement && 
+                    !document.webkitFullscreenElement && !document.msFullscreenElement) {
+                    if (docElm.requestFullscreen) {
+                        docElm.requestFullscreen();
+                    } else if (docElm.msRequestFullscreen) {
+                        docElm.msRequestFullscreen();
+                    } else if (docElm.mozRequestFullScreen) {
+                        docElm.mozRequestFullScreen();
+                    } else if (docElm.webkitRequestFullscreen) {
+                        docElm.webkitRequestFullscreen();
+                    }
+                }
+            });
+            
+            // Allow touch to trigger it on mobile devices
+            document.body.addEventListener('touchstart', () => {
+                 const docElm = document.documentElement;
+                 if (!document.fullscreenElement) {
+                     if (docElm.requestFullscreen) docElm.requestFullscreen();
+                     else if (docElm.webkitRequestFullscreen) docElm.webkitRequestFullscreen();
+                 }
+            }, { passive: true, once: true });
+        }
+
+        function init() {
+            // 1. Setup Core Scene
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x020005, 0.0035); 
+
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            // 2. Generate the Looping Web Path 
+            pathCurve = createLoopingKnot();
+
+            // 3. Create the Procedural Textures for the Gaussian Splat effect
+            const particleTexture = createGlowTexture();
+
+            // 4. Build the Environment
+            buildWireframeWeb(pathCurve);
+            buildNebula(pathCurve, particleTexture);
+
+            // 5. Input Listeners
+            window.addEventListener('resize', onWindowResize, false);
+            document.addEventListener('mousemove', onMouseMove, false);
+            document.addEventListener('touchmove', onTouchMove, { passive: false });
+        }
+
+        function createLoopingKnot() {
+            const points = [];
+            const numPoints = 200;
+            for (let i = 0; i <= numPoints; i++) {
+                const t = (i / numPoints) * Math.PI * 2;
+                const x = Math.sin(t) * 200 + Math.sin(t * 2) * 80;
+                const y = Math.cos(t) * 200 + Math.sin(t * 3) * 80;
+                const z = Math.cos(t * 2) * 150 + Math.sin(t * 5) * 60;
+                points.push(new THREE.Vector3(x, y, z));
+            }
+            return new THREE.CatmullRomCurve3(points, true);
+        }
+
+        function buildWireframeWeb(curve) {
+            const tubeGeo = new THREE.TubeGeometry(curve, 300, 22, 6, true);
+            const tubeMat = new THREE.MeshBasicMaterial({
+                color: 0x114488, 
+                wireframe: true,
+                transparent: true,
+                opacity: 0.15,
+                blending: THREE.AdditiveBlending
+            });
+            webMesh = new THREE.Mesh(tubeGeo, tubeMat);
+            scene.add(webMesh);
+            
+            const innerGeo = new THREE.TubeGeometry(curve, 300, 8, 3, true);
+            const innerMat = new THREE.MeshBasicMaterial({
+                color: 0x8a2be2,
+                wireframe: true,
+                transparent: true,
+                opacity: 0.3,
+                blending: THREE.AdditiveBlending
+            });
+            const innerMesh = new THREE.Mesh(innerGeo, innerMat);
+            scene.add(innerMesh);
+        }
+
+        function buildNebula(curve, texture) {
+            const particleCount = 25000;
+            const geo = new THREE.BufferGeometry();
+            const pos = new Float32Array(particleCount * 3);
+            const cols = new Float32Array(particleCount * 3);
+            const sizes = new Float32Array(particleCount);
+
+            const colorPalette = [
+                new THREE.Color(0x00ffff), 
+                new THREE.Color(0xff00ff), 
+                new THREE.Color(0x0a0a3a), 
+                new THREE.Color(0x4b0082)  
+            ];
+
+            for (let i = 0; i < particleCount; i++) {
+                const t = Math.random();
+                const pt = curve.getPointAt(t);
+                
+                const tangent = curve.getTangentAt(t).normalize();
+                const randVec = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5);
+                const normal = new THREE.Vector3().crossVectors(tangent, randVec).normalize();
+
+                const isCore = Math.random() > 0.8;
+                let distance = isCore ? (Math.random() * 25) : (30 + Math.random() * 80);
+
+                pos[i*3] = pt.x + normal.x * distance;
+                pos[i*3+1] = pt.y + normal.y * distance;
+                pos[i*3+2] = pt.z + normal.z * distance;
+
+                let c;
+                if (isCore) {
+                    c = colorPalette[Math.random() > 0.5 ? 0 : 1]; 
+                    sizes[i] = Math.random() * 4 + 2; 
+                } else {
+                    c = colorPalette[Math.random() > 0.5 ? 2 : 3]; 
+                    sizes[i] = Math.random() * 25 + 10; 
+                }
+
+                const lum = 0.5 + Math.random() * 0.5;
+                cols[i*3] = c.r * lum;
+                cols[i*3+1] = c.g * lum;
+                cols[i*3+2] = c.b * lum;
+            }
+
+            geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+            geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+            geo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+            const mat = new THREE.PointsMaterial({
+                size: 1.0, 
+                vertexColors: true,
+                map: texture,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false, 
+                transparent: true,
+                opacity: 0.6
+            });
+
+            coreParticles = new THREE.Points(geo, mat);
+            scene.add(coreParticles);
+        }
+
+        function createGlowTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64;
+            canvas.height = 64;
+            const context = canvas.getContext('2d');
+            
+            const center = canvas.width / 2;
+            const gradient = context.createRadialGradient(center, center, 0, center, center, center);
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+            gradient.addColorStop(0.1, 'rgba(255, 255, 255, 0.8)');
+            gradient.addColorStop(0.3, 'rgba(255, 255, 255, 0.3)');
+            gradient.addColorStop(0.7, 'rgba(255, 255, 255, 0.05)');
+            gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+            context.fillStyle = gradient;
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function onMouseMove(event) {
+            targetX = (event.clientX / window.innerWidth) * 2 - 1;
+            targetY = -(event.clientY / window.innerHeight) * 2 + 1;
+        }
+
+        function onTouchMove(event) {
+            if(event.touches.length > 0) {
+                targetX = (event.touches[0].clientX / window.innerWidth) * 2 - 1;
+                targetY = -(event.touches[0].clientY / window.innerHeight) * 2 + 1;
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            travelProgress += 0.0006; 
+            if (travelProgress > 1) travelProgress -= 1; 
+
+            const currentPos = pathCurve.getPointAt(travelProgress);
+            camera.position.copy(currentPos);
+
+            const lookAheadPos = pathCurve.getPointAt((travelProgress + 0.02) % 1);
+            camera.lookAt(lookAheadPos);
+
+            mouseX += (targetX - mouseX) * 0.05;
+            mouseY += (targetY - mouseY) * 0.05;
+
+            camera.rotateY(-mouseX * 0.4);
+            camera.rotateX(mouseY * 0.4);
+
+            coreParticles.rotation.y += 0.001;
+            coreParticles.rotation.z += 0.0005;
+
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
+
+
+```
